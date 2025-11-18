@@ -123,7 +123,9 @@ export default function Home() {
       return;
     }
 
-    const scalingFactor = targetQps / currentQps;
+    const increasePercent = (targetQps - currentQps) / currentQps;
+    const scalingFactor = 1 + increasePercent;
+
     const newResults = services.map((service) => {
       const currentCpu = Number(service.cpu) || 0;
       const currentRam = Number(service.ram) || 0;
