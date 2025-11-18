@@ -42,6 +42,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
 import { Cpu, MemoryStick, HardDrive, Plus, Trash2, Calculator, Save, FolderOpen, AlertCircle, ArrowRight } from "lucide-react";
+import { profileApi, calculationApi, type Profile as ApiProfile, type Service as ApiService } from "@/lib/api";
 
 interface Service {
   id: number;
@@ -82,19 +83,40 @@ export default function Home() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [newProfileName, setNewProfileName] = useState("");
   const [loadedProfile, setLoadedProfile] = useState<string>("");
+  const [isLoading, setIsLoading] = useState(false);
 
   const { toast } = useToast();
 
   useEffect(() => {
-    try {
-      const savedProfiles = localStorage.getItem('qpscal-profiles');
-      if (savedProfiles) {
-        setProfiles(JSON.parse(savedProfiles));
-      }
-    } catch (e) {
-      console.error("Failed to load profiles from localStorage", e);
-    }
+    loadProfilesFromBackend();
   }, []);
+
+  const loadProfilesFromBackend = async () => {
+    try {
+      setIsLoading(true);
+      const backendProfiles = await profileApi.getAll();
+      setProfiles(
+        backendProfiles.map((p) => ({
+          name: p.name,
+          currentQps: p.currentQps,
+          targetQps: p.targetQps,
+          services: p.services.map((s) => ({
+            id: s.id || Date.now(),
+            name: s.name,
+            cpu: s.cpu,
+            ram: s.ram,
+            ssd: s.ssd,
+          })),
+        }))
+      );
+    } catch (err) {
+      console.error("Failed to load profiles from backend", err);
+      // Fall back to empty profiles if backend not available
+      setProfiles([]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const handleAddService = () => {
     setServices([
@@ -115,7 +137,7 @@ export default function Home() {
     );
   };
 
-  const handleCalculate = () => {
+  const handleCalculate = async () => {
     setError(null);
     if (!currentQps || currentQps <= 0 || !targetQps || targetQps < 0) {
       setError("Current and Target QPS must be positive numbers.");
@@ -123,28 +145,28 @@ export default function Home() {
       return;
     }
 
-    const increasePercent = (targetQps - currentQps) / currentQps;
-    const scalingFactor = 1 + increasePercent;
-
-    const newResults = services.map((service) => {
-      const currentCpu = Number(service.cpu) || 0;
-      const currentRam = Number(service.ram) || 0;
-      const currentSsd = Number(service.ssd) || 0;
-      return {
-        serviceName: service.name || "Untitled Service",
-        currentCpu,
-        currentRam,
-        currentSsd,
-        requiredCpu: currentCpu * scalingFactor,
-        requiredRam: currentRam * scalingFactor,
-        requiredSsd: currentSsd * scalingFactor,
-        scalingFactor: scalingFactor,
-      };
-    });
-    setResults(newResults);
+    try {
+      setIsLoading(true);
+      const response = await calculationApi.calculate({
+        currentQps: Number(currentQps),
+        targetQps: Number(targetQps),
+        services: services.map((s) => ({
+          name: s.name,
+          cpu: Number(s.cpu) || 0,
+          ram: Number(s.ram) || 0,
+          ssd: Number(s.ssd) || 0,
+        })),
+      });
+      setResults(response.results);
+    } catch (err: any) {
+      setError(err.message || "Failed to calculate resources");
+      setResults(null);
+    } finally {
+      setIsLoading(false);
+    }
   };
   
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     if (!newProfileName) {
       toast({ title: "Error", description: "Profile name cannot be empty.", variant: "destructive" });
       return;
@@ -154,13 +176,39 @@ export default function Home() {
       return;
     }
 
-    const newProfile: Profile = { name: newProfileName, currentQps, targetQps, services };
-    const updatedProfiles = [...profiles, newProfile];
-    setProfiles(updatedProfiles);
-    localStorage.setItem('qpscal-profiles', JSON.stringify(updatedProfiles));
-    setNewProfileName("");
-    setLoadedProfile(newProfile.name);
-    toast({ title: "Success", description: `Profile "${newProfileName}" saved.` });
+    try {
+      setIsLoading(true);
+      const newProfile: ApiProfile = {
+        name: newProfileName,
+        currentQps: Number(currentQps),
+        targetQps: Number(targetQps),
+        services: services.map((s) => ({
+          name: s.name,
+          cpu: Number(s.cpu) || 0,
+          ram: Number(s.ram) || 0,
+          ssd: Number(s.ssd) || 0,
+        })),
+      };
+      await profileApi.create(newProfile);
+      
+      const updatedProfiles = [
+        ...profiles,
+        {
+          name: newProfileName,
+          currentQps,
+          targetQps,
+          services,
+        },
+      ];
+      setProfiles(updatedProfiles);
+      setNewProfileName("");
+      setLoadedProfile(newProfile.name);
+      toast({ title: "Success", description: `Profile "${newProfileName}" saved.` });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message || "Failed to save profile", variant: "destructive" });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleLoadProfile = (profileName: string) => {
@@ -176,14 +224,21 @@ export default function Home() {
     }
   };
 
-  const handleDeleteProfile = (profileName: string) => {
-    const updatedProfiles = profiles.filter(p => p.name !== profileName);
-    setProfiles(updatedProfiles);
-    localStorage.setItem('qpscal-profiles', JSON.stringify(updatedProfiles));
-    if (loadedProfile === profileName) {
+  const handleDeleteProfile = async (profileName: string) => {
+    try {
+      setIsLoading(true);
+      await profileApi.delete(profileName);
+      const updatedProfiles = profiles.filter(p => p.name !== profileName);
+      setProfiles(updatedProfiles);
+      if (loadedProfile === profileName) {
         setLoadedProfile("");
+      }
+      toast({ title: "Profile Deleted", description: `Profile "${profileName}" has been deleted.` });
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message || "Failed to delete profile", variant: "destructive" });
+    } finally {
+      setIsLoading(false);
     }
-    toast({ title: "Profile Deleted", description: `Profile "${profileName}" has been deleted.` });
   };
 
   const totals = useMemo(() => {

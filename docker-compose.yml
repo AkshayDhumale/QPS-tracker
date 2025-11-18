@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: qpsdb
+    environment:
+      POSTGRES_USER: ${DB_USER:-qpsuser}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-qpspassword}
+      POSTGRES_DB: ${DB_NAME:-qpsdb}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-qpsuser}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - qps-network
+    restart: unless-stopped
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: qps-backend
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-qpsuser}:${DB_PASSWORD:-qpspassword}@postgres:5432/${DB_NAME:-qpsdb}
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3000
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/prisma:/app/prisma
+    networks:
+      - qps-network
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Frontend (Next.js)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: qps-frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3000/api
+      NODE_ENV: development
+    ports:
+      - "${FRONTEND_PORT:-9002}:3000"
+    depends_on:
+      - backend
+    networks:
+      - qps-network
+    restart: on-failure
+    volumes:
+      - ./src:/app/src
+      - ./components:/app/components
+      - ./public:/app/public
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  postgres_data:
+
+networks:
+  qps-network:
+    driver: bridge
